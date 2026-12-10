@@ -88,6 +88,6 @@ xcrun swiftc -module-cache-path /private/tmp/gamesir-z1-swift-cache -framework C
 /private/tmp/gamesir-z1-g700-tests
 ```
 
-Die endgültigen kombinierten Codes müssen noch am Z1 praktisch bestätigt werden.
+Am 10.12.2026 praktisch bestätigt: alle fünf Codes über den G700-Empfänger am Z1 empfangen und in Karabiner-EventViewer als macOS-Tasten 122, 120, 99, 118 und 96 (F1–F5) mit jeweils Down/Up beobachtet. Zurück/Vorwärts behalten die separaten Maustasten 4/5. Der G700-Test verwendet zusätzlich die bereinigten echten Pakete aus `g700-capture.log`.
 
 Die Testaufzeichnungen enthalten ausschließlich die benötigten Tastatur- bzw. Mauspakete; Gerätekennungen und sonstige Diagnosewerte wurden entfernt.

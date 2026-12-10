@@ -14,7 +14,7 @@ Allow the exact app in System Settings → Privacy & Security → Input Monitori
 
 ## Current hardware findings
 
-The G700 receiver emits mouse buttons 6–10 directly on the Mac. The Z1 forwards buttons 6, 7 and 8 but discards 9 and 10; byte 16 stays zero. The final profile therefore uses masks 0x20, 0x40, 0x80, 0x60 and 0xa0 for F1–F5. Back/Forward keep masks 0x08/0x10. The bridge decodes the five codes when G700 mode and keyboard output are enabled. Extra mouse buttons must be pressed one at a time; simultaneous extra presses are inherently ambiguous. A nonzero code change locks decoding until all extra buttons are released. Hardware confirmation of the final combined codes is pending.
+The G700 receiver emits mouse buttons 6–10 directly on the Mac. The Z1 forwards buttons 6, 7 and 8 but discards 9 and 10; byte 16 stays zero. The final profile therefore uses masks 0x20, 0x40, 0x80, 0x60 and 0xa0 for F1–F5. Back/Forward keep masks 0x08/0x10. The bridge decodes the five codes when G700 mode and keyboard output are enabled. Extra mouse buttons must be pressed one at a time; simultaneous extra presses are inherently ambiguous. A nonzero code change locks decoding until all extra buttons are released. On 2026-12-10 the final codes were verified over Z1 Bluetooth. macOS EventViewer received down/up for keycodes 122, 120, 99, 118 and 96 (F1–F5). Back/Forward remained independent mouse buttons 4/5.
 
 ## Build and offline profile checks
 
