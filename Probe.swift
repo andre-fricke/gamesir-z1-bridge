@@ -10,6 +10,11 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
     var stopped = false
     var lines: [String] = []
     let keyboard = KeyboardOutput()
+    let mouse = MouseOutput()
+    var mouseButton: NSButton!
+    var mouseBaseline = false
+    var logTimer: Timer?
+    var logDirty = false
     var enableButton: NSButton!
     var hasBaseline = false
     var learnButtons: [NSButton] = []
@@ -27,7 +32,7 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "GameSir Z1 — Bluetooth Bridge"
         let content = window.contentView!
-        let instructions = NSTextField(wrappingLabelWithString: "Connect / Retry → alle Z1-Tasten loslassen → Enable Keyboard. Für Tastenausgabe ist die macOS-Freigabe für Bedienungshilfen erforderlich. Disable Keyboard oder Disconnect stoppt die Ausgabe.")
+        let instructions = NSTextField(wrappingLabelWithString: "Connect / Retry → Enable Keyboard und/oder Enable Mouse. Vor dem Start alle Tasten loslassen. Disable Keyboard / Disable Mouse stoppt die jeweilige Ausgabe; Disconnect stoppt beides.")
         instructions.frame = NSRect(x: 16, y: 536, width: 868, height: 48)
         instructions.autoresizingMask = [.width, .minYMargin]; content.addSubview(instructions)
         let connect = NSButton(title: "Connect / Retry", target: self, action: #selector(start))
@@ -36,6 +41,9 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
         stop.frame = NSRect(x: 185, y: 496, width: 120, height: 30); stop.autoresizingMask = [.minYMargin]; content.addSubview(stop)
         enableButton = NSButton(title: "Enable Keyboard", target: self, action: #selector(toggleKeyboard))
         enableButton.frame = NSRect(x: 325, y: 496, width: 180, height: 30); enableButton.autoresizingMask = [.minYMargin]; content.addSubview(enableButton)
+        mouseButton = NSButton(title: "Enable Mouse", target: self, action: #selector(toggleMouse))
+        mouseButton.frame = NSRect(x: 695, y: 496, width: 170, height: 30)
+        mouseButton.autoresizingMask = [.minYMargin]; content.addSubview(mouseButton)
         let reset = NSButton(title: "Reset G Keys", target: self, action: #selector(resetGKeys))
         reset.frame = NSRect(x: 525, y: 496, width: 150, height: 30); reset.autoresizingMask = [.minYMargin]; content.addSubview(reset)
         for i in 0..<4 {
@@ -53,6 +61,8 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
         scroll.documentView = output; content.addSubview(scroll)
         window.center(); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         keyboard.onMessage = { [weak self] in self?.log($0) }
+        mouse.keyboardFlags = { [weak self] in self?.keyboard.outputFlags ?? [] }
+        logTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in self?.flushLog() }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(sleeping), name: NSWorkspace.willSleepNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(sleeping), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
         log("Bereit. Ausgabe startet deaktiviert. Log: \(logURL.path). Keine Firmware- oder Konfigurationsbefehle.")
@@ -70,14 +80,14 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
     }
     @objc func learnGKey(_ sender: NSButton) {
         guard target?.state == .connected else { log("Zum Lernen zuerst Connect / Retry wählen."); return }
-        cancelLearning(); stopKeyboard(); learningSlot = sender.tag
+        cancelLearning(); stopOutputs(); learningSlot = sender.tag
         log("LEARN G\(sender.tag + 1): Alle Z1-Tasten loslassen. Dann NUR diese G-Taste zweimal kurz drücken und loslassen. Der erste Loslasszustand startet die Erkennung.")
         learningTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: false) { [weak self] _ in
             self?.cancelLearning(); self?.log("Lernen abgebrochen: Zeit abgelaufen. Belegung unverändert.")
         }
     }
     @objc func resetGKeys() {
-        cancelLearning(); stopKeyboard(); keyboard.bindings = GKeyBindings(); keyboard.bindings.save(); refreshGButtons()
+        cancelLearning(); stopOutputs(); keyboard.bindings = GKeyBindings(); keyboard.bindings.save(); refreshGButtons()
         log("G-Tasten-Zuordnungen zurückgesetzt. Tastenausgabe deaktiviert.")
     }
     func learn(_ report: KeyReport) {
@@ -97,8 +107,21 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
         cancelLearning()
     }
 
-    @objc func sleeping() { cancelLearning(); stopKeyboard(); log("Ruhezustand: Tastenausgabe gestoppt.") }
+    @objc func sleeping() { cancelLearning(); stopOutputs(); log("Ruhezustand: Tastenausgabe gestoppt.") }
     func stopKeyboard() { keyboard.disable(); enableButton.title = "Enable Keyboard"; hasBaseline = false }
+    func stopMouse() { mouse.disable(); mouseButton.title = "Enable Mouse"; mouseBaseline = false }
+    func stopOutputs() { stopMouse(); stopKeyboard() }
+    @objc func toggleMouse() {
+        cancelLearning()
+        if mouse.enabled { stopMouse(); log("Mausausgabe deaktiviert."); return }
+        guard target?.state == .connected else { log("Zuerst Connect / Retry wählen."); return }
+        guard mouse.enable() else {
+            log("Freigabe für Mausausgabe fehlt. App unter System Settings → Privacy & Security → Device Control and Data Access erlauben.")
+            _ = CGRequestPostEventAccess(); return
+        }
+        mouseBaseline = false; mouseButton.title = "Disable Mouse"
+        log("Mausausgabe bereit: Alle Maustasten loslassen und Maus kurz bewegen. Der erste freie Report schaltet die Ausgabe frei.")
+    }
     @objc func toggleKeyboard() {
         cancelLearning()
         if keyboard.enabled { stopKeyboard(); log("Tastenausgabe deaktiviert."); return }
@@ -113,7 +136,11 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
 
     func log(_ text: String) {
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(text)"
-        lines.append(line); if lines.count > 4000 { lines.removeFirst(1000) }
+        lines.append(line); if lines.count > 1200 { lines.removeFirst(200) }
+        logDirty = true
+    }
+    func flushLog() {
+        guard logDirty else { return }; logDirty = false
         output.string = lines.joined(separator: "\n") + "\n"
         output.scrollToEndOfDocument(nil)
         try? output.string.write(to: logURL, atomically: true, encoding: .utf8)
@@ -126,14 +153,14 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
     }
     @objc func disconnect() {
         cancelLearning()
-        stopKeyboard()
+        stopOutputs()
         stopped = true; scanTimer?.invalidate(); central?.stopScan()
         if let p = target { central.cancelPeripheralConnection(p) }
         target = nil; log("Diagnose gestoppt.")
     }
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         log("Bluetooth-Status: \(central.state.rawValue), Freigabe: \(CBCentralManager.authorization.rawValue)")
-        if central.state != .poweredOn { cancelLearning(); stopKeyboard() }
+        if central.state != .poweredOn { cancelLearning(); stopOutputs() }
         if central.state == .poweredOn && !stopped { find() }
     }
     func find() {
@@ -167,7 +194,7 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
     }
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         cancelLearning()
-        stopKeyboard()
+        stopOutputs()
         log("Verbindung beendet: \(error?.localizedDescription ?? "ohne Fehler")"); target = nil
     }
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
@@ -188,26 +215,40 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         log("NOTIFY \(characteristic.uuid): \(characteristic.isNotifying) \(error?.localizedDescription ?? "")")
-        if characteristic.uuid == CBUUID(string: "FFE2") && (!characteristic.isNotifying || error != nil) { cancelLearning(); stopKeyboard() }
+        if characteristic.uuid == CBUUID(string: "FFE2") && (!characteristic.isNotifying || error != nil) { cancelLearning(); stopOutputs() }
     }
     func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
-        cancelLearning(); stopKeyboard(); log("Bluetooth-Dienste geändert. Ausgabe gestoppt; Dienste werden neu gelesen.")
+        cancelLearning(); stopOutputs(); log("Bluetooth-Dienste geändert. Ausgabe gestoppt; Dienste werden neu gelesen.")
         peripheral.discoverServices(nil)
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         let hex = (characteristic.value ?? Data()).map { String(format: "%02x", $0) }.joined(separator: " ")
         log("DATA \(characteristic.service?.uuid.uuidString ?? "?")/\(characteristic.uuid) [\(hex)] \(error?.localizedDescription ?? "")")
-        guard characteristic.uuid == CBUUID(string: "FFE2"), keyboard.enabled || learningSlot != nil else { return }
-        guard error == nil, let data = characteristic.value, let report = KeyReport.decode(data) else {
-            cancelLearning(); stopKeyboard(); log("Ungültiger Tastaturreport: Ausgabe vorsorglich gestoppt."); return
+        guard characteristic.uuid == CBUUID(string: "FFE2"), keyboard.enabled || mouse.enabled || learningSlot != nil else { return }
+        if let data = characteristic.value {
+            let b = Array(data)
+            if b.count == 6, b[0] == 0xa5, b[1] == 6, b[2] == 2,
+               b.dropLast().reduce(UInt8(0), { $0 &+ $1 }) == b[5] {
+                cancelLearning(); stopOutputs(); log("Z1-Gerätestatus geändert: Ausgabe gestoppt. Bei Bedarf erneut aktivieren."); return
+            }
+        }
+        guard error == nil, let data = characteristic.value, let report = KeyReport.decode(data),
+              let mouseReport = MouseReport.decode(data) else {
+            cancelLearning(); stopOutputs(); log("Ungültiger Eingabereport: Ausgabe vorsorglich gestoppt."); return
         }
         if learningSlot != nil { learn(report); return }
-        if !hasBaseline {
-            if report.keys.isEmpty && report.modifiers == 0 { hasBaseline = true; log("Alle Tasten frei. Tastenausgabe aktiv.") }
-            return
+        if keyboard.enabled {
+            if !hasBaseline {
+                if report.keys.isEmpty && report.modifiers == 0 { hasBaseline = true; log("Alle Tasten frei. Tastenausgabe aktiv.") }
+            } else { keyboard.apply(report) }
         }
-        keyboard.apply(report)
+        if mouse.enabled {
+            if !mouseBaseline {
+                if mouseReport.buttons == 0 { mouseBaseline = true; log("Alle Maustasten frei. Mausausgabe aktiv.") }
+            } else { mouse.apply(mouseReport) }
+        }
     }
+
     func peripheral(_ peripheral: CBPeripheral, didDiscoverDescriptorsFor characteristic: CBCharacteristic, error: Error?) {
         if let e = error { log("Descriptor: \(e.localizedDescription)"); return }
         for d in characteristic.descriptors ?? [] where d.uuid == CBUUID(string: "2908") { peripheral.readValue(for: d) }
@@ -217,7 +258,7 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ notification: Notification) {
-        keyboard.disable()
+        mouse.disable(); keyboard.disable(); flushLog(); logTimer?.invalidate()
         central?.stopScan(); if let p = target { central?.cancelPeripheralConnection(p) }
     }
 }

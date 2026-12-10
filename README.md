@@ -1,6 +1,6 @@
 # GameSir Z1 Bluetooth Bridge
 
-Lokaler macOS-Prototyp für den GameSir Z1. Der zusätzliche BLE-Kanal FFE2 liefert Tastaturzustände, obwohl das sichtbare HID-Profil nur Multimedia-Tasten beschreibt. Die Bridge übersetzt diese Zustände mit CGEvent in macOS-Tastendrücke.
+Lokaler macOS-Prototyp für den GameSir Z1. Der zusätzliche BLE-Kanal FFE2 liefert Tastaturzustände, obwohl das sichtbare HID-Profil nur Multimedia-Tasten beschreibt. Die Bridge übersetzt diese Zustände mit CGEvent in macOS-Tastendrücke sowie Eingaben einer am Z1 angeschlossenen USB-Maus.
 
 ## Start
 
@@ -12,7 +12,20 @@ Lokaler macOS-Prototyp für den GameSir Z1. Der zusätzliche BLE-Kanal FFE2 lief
 4. Eine Z1-Taste kurz drücken und loslassen. Die App wartet zuerst auf einen vollständig losgelassenen Zustand und zeigt dann „Tastenausgabe aktiv“.
 5. In **TextEdit** A, W, 1, Space, Shift+A und W+A testen.
 
-**Disable Keyboard**, **Disconnect** oder Beenden stoppt die Ausgabe und lässt gehaltene Tasten los. Bluetooth-Ausfall, Schlafmodus, Sitzungswechsel, geänderte Dienste oder ungültige Pakete stoppen die Ausgabe ebenfalls. Nach erneuter Verbindung muss die Ausgabe wieder manuell aktiviert werden. Die Ausgabe geht an die aktuelle Vordergrund-App.
+**Disable Keyboard** stoppt die Tastaturausgabe. **Disconnect** oder Beenden stoppt beide Ausgaben und lässt gehaltene Tasten los. Bluetooth-Ausfall, Schlafmodus, Sitzungswechsel, geänderte Dienste oder ungültige Pakete stoppen die Ausgabe ebenfalls. Nach erneuter Verbindung muss die Ausgabe wieder manuell aktiviert werden. Die Ausgabe geht an die aktuelle Vordergrund-App.
+
+## USB-Maus am Z1
+
+1. Maus bzw. ihren USB-Empfänger am USB-Host-Port des Z1 anschließen und den Z1 per Bluetooth verbinden.
+2. In der Bridge **Connect / Retry**, dann **Enable Mouse** wählen. Es wird dieselbe macOS-Freigabe wie für die Tastaturausgabe benötigt.
+3. Alle Maustasten loslassen und die Maus bewegen. Der erste Report ohne gehaltene Maustasten aktiviert die Ausgabe; seine Bewegung wird verworfen.
+4. Bewegung, Linksklick, Rechtsklick, Mittelklick, Doppelklick, Ziehen und vertikales Scrollen praktisch testen.
+
+**Disable Mouse** lässt gehaltene Maustasten los und stoppt nur die Maus. **Disconnect**, Beenden, Schlafmodus, Sitzungswechsel, ungültige Pakete oder geänderte Dienste stoppen beide Ausgaben. Das Anlernen/Zurücksetzen der G-Tasten stoppt ebenfalls beide Ausgaben. Ein beobachteter kurzer Z1-Statusreport stoppt beide Ausgaben vorsorglich; danach bei Bedarf wieder aktivieren.
+
+Die Logitech G700 wurde für die Protokollanalyse verwendet. Nachgewiesen sind relative X/Y-Bewegung, drei Standardtasten und das vertikale Scrollrad. Der Zustandsautomat berücksichtigt bis zu acht übertragene Maustastenbits; zusätzliche G700-Tasten sind damit nur nutzbar, soweit der Z1 sie tatsächlich als Maustasten oder Tastaturcodes weitergibt. Nicht alle programmierbaren Tasten erzeugten im bisherigen Test unterscheidbare Codes. Maus-Herstellerprofile und Logitech-Konfigurationsprotokolle werden nicht durchgereicht. Horizontales Scrollen und eine einstellbare Mausbeschleunigung sind nicht implementiert. Die Bewegung wird direkt in macOS-Koordinaten übersetzt; Hardware-DPI beeinflusst die Geschwindigkeit.
+
+Tastatur und Maus lassen sich unabhängig aktivieren. Shift/Ctrl/Alt der Bridge werden an Mausereignisse übergeben. Im Alltag reicht die Bridge an die Vordergrund-App weiter; sie muss nicht im Vordergrund bleiben.
 
 ## G1–G4 als 7, 8, 9 und 0
 
@@ -34,25 +47,28 @@ Die Übersetzung gilt in der Mac-Bridge. Wenn eine andere physische Taste densel
 - 18 echte Hardwarepakete: A, W, 1, Space, linke Shift/Ctrl/Alt, W+A und Loslassen dekodiert.
 - Protokolltest mit Hardwareaufzeichnung: gültige Pakete angenommen, falsche Prüfsummen, abgeschnittene Pakete und HID-Rollover verworfen.
 - G-Tasten-Übersetzung getestet: vier Zuordnungen, Mehrfachtasten, gleiche Ausgabetaste aus zwei Quellen, Ablehnung doppelter/ungültiger Quellen und erneutes Anlernen. Die tatsächliche Belegung wird mit dem beschriebenen Lernvorgang pro Benutzer gespeichert.
+- 733 echte G700-Mauspakete dekodiert. Tests prüfen Achsenrichtungen und Vorzeichen, Maustasten, Scrollrad, wiederholte relative Bewegung, Ziehen, mehrere Tasten, Freigabe beim Stoppen und parallele Tastaturdaten. Die Mauszustellung in macOS ist noch praktisch zu bestätigen.
 - Die Tastenausgabe wurde nach erneuter macOS-Freigabe vom Benutzer als funktionierend bestätigt. Spielabhängiges Verhalten muss separat geprüft werden.
 
 Das Repository enthält den Quellcode und die gebaute **GameSir Z1 Bridge.app**. Die App wurde lokal ad hoc signiert; nach Neubauen oder Verschieben kann macOS eine erneute Freigabe erfordern. In diesem Fall die App beenden, den bisherigen Eintrag unter **Device Control and Data Access** entfernen und die aktuelle App erneut hinzufügen. Die G-Tasten-Einstellungen bleiben erhalten.
 
 ## Protokoll
 
-Beobachtete Notifications: 18 Bytes, Header `a5 12 01`, Modifier-Maske an Offset 9, sechs HID-Keycodes an Offset 10–15, additive 8-Bit-Prüfsumme an Offset 17. Modifier-Bits 0/1/2 wurden für linke Ctrl/Shift/Alt direkt verifiziert; weitere Modifier folgen vorläufig der üblichen USB-HID-Belegung. Die übrigen Felder sind noch nicht vollständig erklärt. Initiale GATT-Reads können 20 Bytes mit Padding liefern und werden nicht als Tastaturreport verwendet, solange die Ausgabe deaktiviert ist.
+Beobachtete Notifications: 18 Bytes, Header `a5 12 01`, Modifier-Maske an Offset 9, sechs HID-Keycodes an Offset 10–15, additive 8-Bit-Prüfsumme an Offset 17. Modifier-Bits 0/1/2 wurden für linke Ctrl/Shift/Alt direkt verifiziert; weitere Modifier folgen vorläufig der üblichen USB-HID-Belegung. Mausfelder: Tastenbitmaske an Offset 3, vorzeichenbehaftete 16-Bit-X/Y-Deltas in Big Endian an Offset 4–5 und 6–7, vorzeichenbehaftetes 8-Bit-Scrollrad an Offset 8. Offset 16 ist noch nicht erklärt. Kurze Statusreports haben sechs Bytes mit Header `a5 06 02` und derselben additiven Prüfsumme. Initiale GATT-Reads können 20 Bytes mit Padding liefern und werden nicht als Tastaturreport verwendet, solange die Ausgabe deaktiviert ist.
 
-Unterstützt werden die üblichen Buchstaben, Ziffern, Satzzeichen, Funktionstasten und Navigationstasten. Die aktive macOS-Tastaturbelegung bestimmt das Zeichen. Mehrere gleichzeitig gehaltene Tasten werden als Zustandsänderungen übertragen. Automatische Zeichenwiederholung ist noch nicht implementiert. Mausdaten werden nicht übersetzt. Ein harter Prozessabbruch kann keine Aufräumroutine ausführen. Ob ein bestimmtes Spiel CGEvent-Ausgabe annimmt, muss praktisch getestet werden.
+Unterstützt werden die üblichen Buchstaben, Ziffern, Satzzeichen, Funktionstasten und Navigationstasten. Die aktive macOS-Tastaturbelegung bestimmt das Zeichen. Mehrere gleichzeitig gehaltene Tasten werden als Zustandsänderungen übertragen. Automatische Zeichenwiederholung ist noch nicht implementiert. Ein harter Prozessabbruch kann keine Aufräumroutine ausführen. Ob ein bestimmtes Spiel CGEvent-Ausgabe annimmt, muss praktisch getestet werden.
 
 Die App liest BLE-Dienste und lesbare Werte und abonniert ausschließlich FFE2. Es werden keine Hersteller-Kommandos, Firmware-Updates oder Konfigurationswerte geschrieben. Ein begrenztes lokales Diagnoseprotokoll mit empfangenen Z1-Daten liegt unter `/private/tmp/gamesir-z1-probe.log`. Nur eine Instanz gleichzeitig verwenden.
 
-## Protokolltest
+## Protokolltests
 
 ```sh
 xcrun swiftc -swift-version 5 -module-cache-path /private/tmp/gamesir-z1-swift-cache -framework CoreGraphics Keyboard.swift ProtocolTests.swift -o /private/tmp/gamesir-z1-protocol-tests
 /private/tmp/gamesir-z1-protocol-tests hardware-capture.log
+xcrun swiftc -swift-version 5 -module-cache-path /private/tmp/gamesir-z1-swift-cache -framework Cocoa Keyboard.swift Mouse.swift MouseProtocolTests.swift -o /private/tmp/gamesir-z1-mouse-tests
+/private/tmp/gamesir-z1-mouse-tests mouse-capture.log
 ```
 
 Hersteller-Dokumentation zu mobilen Modi: https://gamesir.com/pages/gamesir-x1-z1-z2-fps-dock-firmware-user-guide-for-ios
 
-Die Testaufzeichnung enthält ausschließlich die benötigten Tastaturpakete; Gerätekennungen und sonstige Diagnosewerte wurden entfernt.
+Die Testaufzeichnungen enthalten ausschließlich die benötigten Tastatur- bzw. Mauspakete; Gerätekennungen und sonstige Diagnosewerte wurden entfernt.

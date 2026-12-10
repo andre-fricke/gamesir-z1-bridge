@@ -88,6 +88,7 @@ final class KeyboardOutput {
         if modifiers & 0x88 != 0 { result.insert(.maskCommand) }
         return result
     }
+    var outputFlags: CGEventFlags { flags() }
     private func setModifiers(_ next: UInt8) {
         for i in 0..<8 where (modifiers ^ next) & (1 << i) != 0 {
             let down = next & (1 << i) != 0

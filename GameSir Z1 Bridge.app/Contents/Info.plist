@@ -5,8 +5,8 @@
 <key>CFBundleIdentifier</key><string>local.gamesir.z1.probe</string>
 <key>CFBundleName</key><string>GameSir Z1 Bridge</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.1</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>0.2</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
-<key>NSBluetoothAlwaysUsageDescription</key><string>Die Diagnose liest Bluetooth-Dienste und empfangene Daten deines GameSir Z1 aus, um eine macOS-Tastatur-Bridge zu entwickeln.</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>Die Bridge empfängt Tastatur- und USB-Mauseingaben deines GameSir Z1 über Bluetooth.</string>
 </dict></plist>
