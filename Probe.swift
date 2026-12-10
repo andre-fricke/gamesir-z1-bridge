@@ -7,7 +7,16 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
     var central: CBCentralManager!
     var target: CBPeripheral?
     var scanTimer: Timer?
-    var stopped = false
+    var startup = AutoStartState()
+    var stopped: Bool {
+        get { !startup.connectionRequested }
+        set { startup.connectionRequested = !newValue }
+    }
+    var reconnectTimer: Timer?
+    var connectionTimer: Timer?
+    var inputReady = false
+    var permissionWarningShown = false
+    var permissionRetryAfter: TimeInterval = 0
     var lines: [String] = []
     let keyboard = KeyboardOutput()
     let mouse = MouseOutput()
@@ -34,7 +43,7 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "GameSir Z1 — Bluetooth Bridge"
         let content = window.contentView!
-        let instructions = NSTextField(wrappingLabelWithString: "Connect / Retry → Enable Keyboard und/oder Enable Mouse. Vor dem Start alle Tasten loslassen. G700 F1–F5 benötigt Enable Keyboard. Zusatztasten einzeln drücken. Disconnect stoppt alle Ausgaben.")
+        let instructions = NSTextField(wrappingLabelWithString: "Verbindung, Tastatur und Maus starten automatisch. Alle Tasten loslassen und Maus kurz bewegen. G700-Zusatztasten einzeln drücken. Disable stoppt die jeweilige Ausgabe; Disconnect beendet die automatische Verbindung.")
         instructions.frame = NSRect(x: 16, y: 536, width: 868, height: 48)
         instructions.autoresizingMask = [.width, .minYMargin]; content.addSubview(instructions)
         let connect = NSButton(title: "Connect / Retry", target: self, action: #selector(start))
@@ -68,13 +77,16 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
         keyboard.onMessage = { [weak self] in self?.log($0) }
         mouse.keyboardFlags = { [weak self] in self?.keyboard.outputFlags ?? [] }
         logTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in self?.flushLog() }
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(sleeping), name: NSWorkspace.willSleepNotification, object: nil)
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(sleeping), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
-        log("Bereit. Ausgabe startet deaktiviert. Log: \(logURL.path). Keine Firmware- oder Konfigurationsbefehle.")
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(sleeping(_:)), name: NSWorkspace.willSleepNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(sleeping(_:)), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector:#selector(resuming(_:)),name:NSWorkspace.didWakeNotification,object:nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector:#selector(resuming(_:)),name:NSWorkspace.sessionDidBecomeActiveNotification,object:nil)
+        log("Automatischer Start: Verbinden, Tastatur und Maus aktivieren. Vor Ausgabe alle Tasten loslassen. Log: \(logURL.path).")
+        start()
     }
 
     @objc func toggleG700(_ sender: NSButton) {
-        stopOutputs();g700Enabled = sender.state == .on
+        startup.pauseForConfiguration();stopOutputs();g700Enabled = sender.state == .on
         UserDefaults.standard.set(g700Enabled,forKey:"gamesir.z1.g700-fkeys.v1")
         log("G700 F1–F5 \(g700Enabled ? "aktiviert" : "deaktiviert"). Ausgaben erneut einschalten; alle Zusatztasten vorher loslassen.")
     }
@@ -90,14 +102,14 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
     }
     @objc func learnGKey(_ sender: NSButton) {
         guard target?.state == .connected else { log("Zum Lernen zuerst Connect / Retry wählen."); return }
-        cancelLearning(); stopOutputs(); learningSlot = sender.tag
+        startup.pauseForConfiguration();cancelLearning(); stopOutputs(); learningSlot = sender.tag
         log("LEARN G\(sender.tag + 1): Alle Z1-Tasten loslassen. Dann NUR diese G-Taste zweimal kurz drücken und loslassen. Der erste Loslasszustand startet die Erkennung.")
         learningTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: false) { [weak self] _ in
             self?.cancelLearning(); self?.log("Lernen abgebrochen: Zeit abgelaufen. Belegung unverändert.")
         }
     }
     @objc func resetGKeys() {
-        cancelLearning(); stopOutputs(); keyboard.bindings = GKeyBindings(); keyboard.bindings.save(); refreshGButtons()
+        startup.pauseForConfiguration();cancelLearning(); stopOutputs(); keyboard.bindings = GKeyBindings(); keyboard.bindings.save(); refreshGButtons()
         log("G-Tasten-Zuordnungen zurückgesetzt. Tastenausgabe deaktiviert.")
     }
     func learn(_ report: KeyReport) {
@@ -117,14 +129,69 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
         cancelLearning()
     }
 
-    @objc func sleeping() { cancelLearning(); stopOutputs(); log("Ruhezustand: Tastenausgabe gestoppt.") }
+    @objc func sleeping(_ notification: Notification) {
+        if notification.name == NSWorkspace.willSleepNotification { startup.awake = false }
+        else { startup.sessionActive = false }
+        cancelLearning();stopOutputs()
+        reconnectTimer?.invalidate();scanTimer?.invalidate();connectionTimer?.invalidate();central?.stopScan()
+        log("Ruhezustand/Sitzung gesperrt: Ausgabe pausiert.")
+    }
+    @objc func resuming(_ notification: Notification) {
+        if notification.name == NSWorkspace.didWakeNotification { startup.awake = true }
+        else { startup.sessionActive = true }
+        guard startup.shouldConnect else { return }
+        if target?.state == .connected && inputReady { enableRequestedOutputs() }
+        else if target == nil { start() }
+        else { armConnectionTimeout() }
+    }
+    func enableRequestedOutputs() {
+        guard startup.mayEnableOutputs, inputReady, target?.state == .connected, learningSlot == nil,
+              (startup.keyboardRequested && !keyboard.enabled) || (startup.mouseRequested && !mouse.enabled) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now >= permissionRetryAfter else { return }
+        guard CGPreflightPostEventAccess() else {
+            permissionRetryAfter = now + 3
+            if !permissionWarningShown {
+                log("Automatischer Start wartet auf Freigabe: System Settings → Privacy & Security → Device Control and Data Access → GameSir Z1 Bridge. Danach wird automatisch erneut geprüft.")
+                permissionWarningShown = true
+            }
+            return
+        }
+        permissionWarningShown = false;permissionRetryAfter = 0
+        if startup.keyboardRequested && !keyboard.enabled && keyboard.enable() {
+            g700Decoder.reset();hasBaseline = false;enableButton.title = "Disable Keyboard"
+            log("Automatisch: Tastatur bereit; warte auf losgelassene Tasten.")
+        }
+        if startup.mouseRequested && !mouse.enabled && mouse.enable() {
+            mouseBaseline = false;mouseButton.title = "Disable Mouse"
+            log("Automatisch: Maus bereit; alle Maustasten loslassen und Maus kurz bewegen.")
+        }
+    }
+    func scheduleReconnect() {
+        reconnectTimer?.invalidate()
+        guard startup.shouldConnect, central?.state == .poweredOn else { return }
+        reconnectTimer = Timer.scheduledTimer(withTimeInterval:5,repeats:false) { [weak self] _ in
+            guard let self = self, self.startup.shouldConnect else { return }
+            self.find()
+        }
+    }
+    func armConnectionTimeout() {
+        connectionTimer?.invalidate()
+        connectionTimer = Timer.scheduledTimer(withTimeInterval:20,repeats:false) { [weak self] _ in
+            guard let self = self, let peripheral = self.target, !self.inputReady, self.startup.shouldConnect else { return }
+            self.log("Z1 antwortet noch nicht. Neuer Verbindungsversuch folgt automatisch.")
+            self.central.cancelPeripheralConnection(peripheral);self.target = nil
+            self.stopOutputs();self.scheduleReconnect()
+        }
+    }
     func stopKeyboard() { g700Decoder.reset();keyboard.disable(); enableButton.title = "Enable Keyboard"; hasBaseline = false }
     func stopMouse() { mouse.disable(); mouseButton.title = "Enable Mouse"; mouseBaseline = false }
     func stopOutputs() { stopMouse(); stopKeyboard() }
     @objc func toggleMouse() {
         cancelLearning()
-        if mouse.enabled { stopMouse(); log("Mausausgabe deaktiviert."); return }
+        if mouse.enabled { startup.mouseRequested = false;stopMouse(); log("Mausausgabe deaktiviert."); return }
         guard target?.state == .connected else { log("Zuerst Connect / Retry wählen."); return }
+        startup.mouseRequested = true;startup.inputFault = false
         guard mouse.enable() else {
             log("Freigabe für Mausausgabe fehlt. App unter System Settings → Privacy & Security → Device Control and Data Access erlauben.")
             _ = CGRequestPostEventAccess(); return
@@ -134,8 +201,9 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
     }
     @objc func toggleKeyboard() {
         cancelLearning()
-        if keyboard.enabled { stopKeyboard(); log("Tastenausgabe deaktiviert."); return }
+        if keyboard.enabled { startup.keyboardRequested = false;stopKeyboard(); log("Tastenausgabe deaktiviert."); return }
         guard target?.state == .connected else { log("Zuerst Connect / Retry wählen."); return }
+        startup.keyboardRequested = true;startup.inputFault = false
         guard keyboard.enable() else {
             log("Freigabe fehlt. In System Settings → Privacy & Security → Device Control and Data Access bzw. Accessibility diese App erlauben, danach erneut Enable Keyboard.")
             _ = CGRequestPostEventAccess(); return
@@ -156,7 +224,8 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
         try? output.string.write(to: logURL, atomically: true, encoding: .utf8)
     }
     @objc func start() {
-        stopped = false
+        startup.connect();reconnectTimer?.invalidate();permissionRetryAfter = 0
+        if inputReady && target?.state == .connected { enableRequestedOutputs();return }
         if central == nil { central = CBCentralManager(delegate: self, queue: .main) }
         else if central.state == .poweredOn { find() }
         else { log("Bluetooth-Status: \(central.state.rawValue), Freigabe: \(CBCentralManager.authorization.rawValue)") }
@@ -164,48 +233,62 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
     @objc func disconnect() {
         cancelLearning()
         stopOutputs()
-        stopped = true; scanTimer?.invalidate(); central?.stopScan()
+        stopped = true;inputReady = false;reconnectTimer?.invalidate();connectionTimer?.invalidate();scanTimer?.invalidate(); central?.stopScan()
         if let p = target { central.cancelPeripheralConnection(p) }
         target = nil; log("Diagnose gestoppt.")
     }
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         log("Bluetooth-Status: \(central.state.rawValue), Freigabe: \(CBCentralManager.authorization.rawValue)")
-        if central.state != .poweredOn { cancelLearning(); stopOutputs() }
-        if central.state == .poweredOn && !stopped { find() }
+        if central.state != .poweredOn {
+            cancelLearning();stopOutputs();inputReady = false;target = nil
+            reconnectTimer?.invalidate();connectionTimer?.invalidate();scanTimer?.invalidate()
+        }
+        if central.state == .poweredOn && startup.shouldConnect { find() }
     }
     func find() {
+        guard startup.shouldConnect, central?.state == .poweredOn else { return }
         guard target == nil else { log("Verbindung läuft bereits. Für Neustart Disconnect wählen."); return }
         scanTimer?.invalidate(); central.stopScan()
         let connected = central.retrieveConnectedPeripherals(withServices: [CBUUID(string: "1812"), CBUUID(string: "180A"), CBUUID(string: "FFF0")])
         for p in connected { log("Verbundenes BLE-Gerät: \(p.name ?? "unbenannt")") }
         if let p = connected.first(where: { ($0.name ?? "").lowercased().contains("gamesir") }) { attach(p); return }
+        if let stored = UserDefaults.standard.string(forKey:"gamesir.z1.peripheral.v1"), let id = UUID(uuidString:stored),
+           let peripheral = central.retrievePeripherals(withIdentifiers:[id]).first {
+            attach(peripheral);return
+        }
         log("Suche 30 Sekunden nach GameSir. Falls nötig Z1 aus- und wieder einschalten.")
         central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
         scanTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
             guard let self = self, self.target == nil else { return }
-            self.central.stopScan(); self.log("Kein GameSir gefunden. Verbindung/Modus prüfen und Connect / Retry wählen.")
+            self.central.stopScan();self.log("Z1 noch nicht gefunden. Suche wird automatisch fortgesetzt.");self.scheduleReconnect()
         }
     }
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String: Any], rssi RSSI: NSNumber) {
         let name = peripheral.name ?? advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? ""
         guard name.lowercased().contains("gamesir") || name.lowercased().contains("fps-dock") else { return }
         log("Gefunden: \(name), RSSI \(RSSI), Werbung \(advertisementData)")
-        if target == nil { attach(peripheral) }
+        if startup.shouldConnect && target == nil { attach(peripheral) }
     }
     func attach(_ p: CBPeripheral) {
-        scanTimer?.invalidate(); central.stopScan(); target = p; p.delegate = self
+        guard startup.shouldConnect else { return }
+        reconnectTimer?.invalidate();scanTimer?.invalidate();central.stopScan();inputReady = false;target = p;p.delegate = self
+        UserDefaults.standard.set(p.identifier.uuidString,forKey:"gamesir.z1.peripheral.v1")
+        armConnectionTimeout()
         log("Verbinde mit \(p.name ?? "GameSir") …"); central.connect(p, options: nil)
     }
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard target?.identifier == peripheral.identifier, startup.shouldConnect else { central.cancelPeripheralConnection(peripheral);return }
         log("Verbunden. Lese verfügbare Dienste …"); peripheral.discoverServices(nil)
     }
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        log("Verbindung fehlgeschlagen: \(error?.localizedDescription ?? "unbekannt")"); target = nil
+        guard target?.identifier == peripheral.identifier else { return }
+        log("Verbindung fehlgeschlagen: \(error?.localizedDescription ?? "unbekannt")");target = nil;inputReady = false
+        connectionTimer?.invalidate();scheduleReconnect()
     }
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        cancelLearning()
-        stopOutputs()
-        log("Verbindung beendet: \(error?.localizedDescription ?? "ohne Fehler")"); target = nil
+        guard target?.identifier == peripheral.identifier else { return }
+        cancelLearning();stopOutputs();inputReady = false;connectionTimer?.invalidate()
+        log("Verbindung beendet: \(error?.localizedDescription ?? "ohne Fehler")");target = nil;scheduleReconnect()
     }
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         if let e = error { log("Dienste: \(e.localizedDescription)"); return }
@@ -217,7 +300,7 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
         if let e = error { log("Characteristics: \(e.localizedDescription)"); return }
         for c in service.characteristics ?? [] {
             log("CHAR \(service.uuid)/\(c.uuid) properties=0x\(String(c.properties.rawValue, radix: 16))")
-            if c.properties.contains(.read) { peripheral.readValue(for: c) }
+            if c.properties.contains(.read) && c.uuid != CBUUID(string:"FFE2") { peripheral.readValue(for:c) }
             if c.uuid == CBUUID(string: "FFE2") && c.properties.contains(.notify) { peripheral.setNotifyValue(true, for: c) }
             if service.uuid == CBUUID(string: "1812") { peripheral.discoverDescriptors(for: c) }
         }
@@ -225,28 +308,35 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         log("NOTIFY \(characteristic.uuid): \(characteristic.isNotifying) \(error?.localizedDescription ?? "")")
-        if characteristic.uuid == CBUUID(string: "FFE2") && (!characteristic.isNotifying || error != nil) { cancelLearning(); stopOutputs() }
+        guard characteristic.uuid == CBUUID(string:"FFE2"), target?.identifier == peripheral.identifier else { return }
+        inputReady = characteristic.isNotifying && error == nil
+        if inputReady { connectionTimer?.invalidate();enableRequestedOutputs() }
+        else {
+            cancelLearning();stopOutputs();central.cancelPeripheralConnection(peripheral)
+        }
     }
     func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
-        cancelLearning(); stopOutputs(); log("Bluetooth-Dienste geändert. Ausgabe gestoppt; Dienste werden neu gelesen.")
+        inputReady = false;cancelLearning();stopOutputs();armConnectionTimeout();log("Bluetooth-Dienste geändert. Ausgabe gestoppt; Dienste werden neu gelesen.")
         peripheral.discoverServices(nil)
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard target?.identifier == peripheral.identifier else { return }
         let hex = (characteristic.value ?? Data()).map { String(format: "%02x", $0) }.joined(separator: " ")
         log("DATA \(characteristic.service?.uuid.uuidString ?? "?")/\(characteristic.uuid) [\(hex)] \(error?.localizedDescription ?? "")")
-        guard characteristic.uuid == CBUUID(string: "FFE2"), keyboard.enabled || mouse.enabled || learningSlot != nil else { return }
+        guard characteristic.uuid == CBUUID(string:"FFE2"), inputReady, startup.sessionActive, !stopped else { return }
         if let data = characteristic.value {
             let b = Array(data)
             if b.count == 6, b[0] == 0xa5, b[1] == 6, b[2] == 2,
                b.dropLast().reduce(UInt8(0), { $0 &+ $1 }) == b[5] {
-                cancelLearning(); stopOutputs(); log("Z1-Gerätestatus geändert: Ausgabe gestoppt. Bei Bedarf erneut aktivieren."); return
+                cancelLearning(); stopOutputs(); log("Z1-Gerätestatus geändert: Ausgabe pausiert; nach gültigem Report automatisch neu freigeben."); return
             }
         }
         guard error == nil, let data = characteristic.value, let report = KeyReport.decode(data),
               let mouseReport = MouseReport.decode(data) else {
-            cancelLearning(); stopOutputs(); log("Ungültiger Eingabereport: Ausgabe vorsorglich gestoppt."); return
+            startup.inputFault = true;cancelLearning(); stopOutputs(); log("Ungültiger Eingabereport: Ausgabe vorsorglich gestoppt."); return
         }
         if learningSlot != nil { learn(report); return }
+        enableRequestedOutputs()
         let extraKeys = g700Enabled ? g700Decoder.update(mouseReport.buttons) : []
         let routedMouse = g700Enabled ? G700ButtonDecoder.mouseOnly(mouseReport) : mouseReport
         if keyboard.enabled {
@@ -271,6 +361,7 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ notification: Notification) {
         mouse.disable(); keyboard.disable(); flushLog(); logTimer?.invalidate()
+        reconnectTimer?.invalidate();connectionTimer?.invalidate();scanTimer?.invalidate()
         central?.stopScan(); if let p = target { central?.cancelPeripheralConnection(p) }
     }
 }
