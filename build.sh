@@ -11,13 +11,13 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>local.gamesir.z1.probe</string>
 <key>CFBundleName</key><string>GameSir Z1 Bridge</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>2</string>
-<key>CFBundleShortVersionString</key><string>0.2</string>
+<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleShortVersionString</key><string>0.3</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSBluetoothAlwaysUsageDescription</key><string>Die Bridge empfängt Tastatur- und USB-Mauseingaben deines GameSir Z1 über Bluetooth.</string>
 </dict></plist>
 PLIST
-xcrun swiftc -swift-version 5 -module-cache-path /private/tmp/gamesir-z1-swift-cache -framework Cocoa -framework CoreBluetooth Probe.swift Keyboard.swift Mouse.swift -o "$APP/Contents/MacOS/GameSirZ1Probe"
+xcrun swiftc -swift-version 5 -module-cache-path /private/tmp/gamesir-z1-swift-cache -framework Cocoa -framework CoreBluetooth Probe.swift Keyboard.swift Mouse.swift G700.swift -o "$APP/Contents/MacOS/GameSirZ1Probe"
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"
 echo "$APP"

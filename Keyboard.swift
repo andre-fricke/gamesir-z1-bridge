@@ -67,9 +67,9 @@ final class KeyboardOutput {
         enabled = true; return true
     }
     func disable() { releaseAll(); enabled = false }
-    func apply(_ report: KeyReport) {
+    func apply(_ report: KeyReport, additionalKeys: Set<UInt8> = []) {
         guard enabled else { return }
-        let next = Set(bindings.translate(report.keys).filter { Self.map[$0] != nil })
+        let next = Set(KeySourceUnion.combine(keyboard:report.keys, additional:additionalKeys, bindings:bindings).filter { Self.map[$0] != nil })
         for key in held.subtracting(next).sorted() { emit(key, down: false) }
         setModifiers(report.modifiers)
         for key in next.subtracting(held).sorted() { emit(key, down: true) }
@@ -106,5 +106,11 @@ final class KeyboardOutput {
         event.setIntegerValueField(.eventSourceUserData, value: 0x47535a31)
         event.post(tap: .cghidEventTap)
         onMessage?("KEY usage=\(usage) mac=\(code) \(down ? "down" : "up")")
+    }
+}
+
+struct KeySourceUnion {
+    static func combine(keyboard: Set<UInt8>, additional: Set<UInt8>, bindings: GKeyBindings) -> Set<UInt8> {
+        bindings.translate(keyboard).union(additional)
     }
 }

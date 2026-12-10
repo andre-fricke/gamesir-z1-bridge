@@ -14,6 +14,16 @@ Lokaler macOS-Prototyp für den GameSir Z1. Der zusätzliche BLE-Kanal FFE2 lief
 
 **Disable Keyboard** stoppt die Tastaturausgabe. **Disconnect** oder Beenden stoppt beide Ausgaben und lässt gehaltene Tasten los. Bluetooth-Ausfall, Schlafmodus, Sitzungswechsel, geänderte Dienste oder ungültige Pakete stoppen die Ausgabe ebenfalls. Nach erneuter Verbindung muss die Ausgabe wieder manuell aktiviert werden. Die Ausgabe geht an die aktuelle Vordergrund-App.
 
+## G700-Zusatztasten F1–F5
+
+Die G700 wird einmalig mit dem USB-Empfänger direkt am Mac eingerichtet; danach steckt der Empfänger am USB-Port des Z1. Das Hilfsprogramm und die Wiederherstellung sind unter [G700ReceiverSetup](G700ReceiverSetup/README.md) dokumentiert. Die Originalbelegung liegt lokal in `G700ReceiverSetup/backups/` und wird nicht zu Git hochgeladen.
+
+Die fünf bisherigen F1–F5-Tasten verwenden die Maustastenmasken `20`, `40`, `80`, `60`, `a0` (hex). Der Z1 überträgt nur die unteren acht Maustastenbits. Deshalb werden die beiden zusätzlichen Codes aus den drei freien Bits kombiniert. Zurück/Vorwärts behalten die Bits `08` und `10`; die G1–G4-Tasten am Z1 bleiben bei ihrer gespeicherten Zuordnung 7–0.
+
+In der Bridge **G700 F1–F5 (single extra button at a time)** aktiviert lassen und **Enable Keyboard** einschalten. **Enable Mouse** steuert weiterhin Bewegung, Klicks und Scrollrad. Die Zusatztasten jeweils einzeln drücken und loslassen. Gleichzeitig gedrückte Zusatztasten sind nicht eindeutig unterscheidbar. Ändert sich ein nichtleerer Zusatztastencode während eines gehaltenen Tastendrucks, wird die F-Tastenausgabe bis zum vollständigen Loslassen gesperrt.
+
+Die Bridge führt F-Tasten vom Z1 und der Maus zusammen; das Loslassen einer Quelle lässt eine auf der anderen Quelle gehaltene F-Taste nicht los. Beim Ausschalten der Ausgabe, Trennen oder Beenden werden alle ausgegebenen Tasten freigegeben. Ohne G700-Modus werden die zusätzlichen Maustasten normal weitergereicht.
+
 ## USB-Maus am Z1
 
 1. Maus bzw. ihren USB-Empfänger am USB-Host-Port des Z1 anschließen und den Z1 per Bluetooth verbinden.
@@ -23,7 +33,7 @@ Lokaler macOS-Prototyp für den GameSir Z1. Der zusätzliche BLE-Kanal FFE2 lief
 
 **Disable Mouse** lässt gehaltene Maustasten los und stoppt nur die Maus. **Disconnect**, Beenden, Schlafmodus, Sitzungswechsel, ungültige Pakete oder geänderte Dienste stoppen beide Ausgaben. Das Anlernen/Zurücksetzen der G-Tasten stoppt ebenfalls beide Ausgaben. Ein beobachteter kurzer Z1-Statusreport stoppt beide Ausgaben vorsorglich; danach bei Bedarf wieder aktivieren.
 
-Die Logitech G700 wurde für die Protokollanalyse verwendet. Nachgewiesen sind relative X/Y-Bewegung, drei Standardtasten und das vertikale Scrollrad. Der Zustandsautomat berücksichtigt bis zu acht übertragene Maustastenbits; zusätzliche G700-Tasten sind damit nur nutzbar, soweit der Z1 sie tatsächlich als Maustasten oder Tastaturcodes weitergibt. Nicht alle programmierbaren Tasten erzeugten im bisherigen Test unterscheidbare Codes. Maus-Herstellerprofile und Logitech-Konfigurationsprotokolle werden nicht durchgereicht. Horizontales Scrollen und eine einstellbare Mausbeschleunigung sind nicht implementiert. Die Bewegung wird direkt in macOS-Koordinaten übersetzt; Hardware-DPI beeinflusst die Geschwindigkeit.
+Die Logitech G700 wurde für die Protokollanalyse verwendet. Nachgewiesen sind relative X/Y-Bewegung, drei Standardtasten und das vertikale Scrollrad. Der Zustandsautomat berücksichtigt bis zu acht übertragene Maustastenbits; zusätzliche G700-Tasten sind damit nur nutzbar, soweit der Z1 sie tatsächlich als Maustasten oder Tastaturcodes weitergibt. Die separaten Tastaturberichte der G700 werden vom Z1 verworfen; für F1–F5 wird deshalb das oben beschriebene gespeicherte Mausprofil verwendet. Maus-Herstellerprofile und Logitech-Konfigurationsprotokolle werden nicht durchgereicht. Horizontales Scrollen und eine einstellbare Mausbeschleunigung sind nicht implementiert. Die Bewegung wird direkt in macOS-Koordinaten übersetzt; Hardware-DPI beeinflusst die Geschwindigkeit.
 
 Tastatur und Maus lassen sich unabhängig aktivieren. Shift/Ctrl/Alt der Bridge werden an Mausereignisse übergeben. Im Alltag reicht die Bridge an die Vordergrund-App weiter; sie muss nicht im Vordergrund bleiben.
 
@@ -47,7 +57,7 @@ Die Übersetzung gilt in der Mac-Bridge. Wenn eine andere physische Taste densel
 - 18 echte Hardwarepakete: A, W, 1, Space, linke Shift/Ctrl/Alt, W+A und Loslassen dekodiert.
 - Protokolltest mit Hardwareaufzeichnung: gültige Pakete angenommen, falsche Prüfsummen, abgeschnittene Pakete und HID-Rollover verworfen.
 - G-Tasten-Übersetzung getestet: vier Zuordnungen, Mehrfachtasten, gleiche Ausgabetaste aus zwei Quellen, Ablehnung doppelter/ungültiger Quellen und erneutes Anlernen. Die tatsächliche Belegung wird mit dem beschriebenen Lernvorgang pro Benutzer gespeichert.
-- 733 echte G700-Mauspakete dekodiert. Tests prüfen Achsenrichtungen und Vorzeichen, Maustasten, Scrollrad, wiederholte relative Bewegung, Ziehen, mehrere Tasten, Freigabe beim Stoppen und parallele Tastaturdaten. Die Mauszustellung in macOS ist noch praktisch zu bestätigen.
+- 733 echte G700-Mauspakete dekodiert. Tests prüfen Achsenrichtungen und Vorzeichen, Maustasten, Scrollrad, wiederholte relative Bewegung, Ziehen, mehrere Tasten, Freigabe beim Stoppen und parallele Tastaturdaten. Bewegung, Klicks und Scrollrad wurden vom Benutzer in macOS bestätigt.
 - Die Tastenausgabe wurde nach erneuter macOS-Freigabe vom Benutzer als funktionierend bestätigt. Spielabhängiges Verhalten muss separat geprüft werden.
 
 Das Repository enthält den Quellcode und die gebaute **GameSir Z1 Bridge.app**. Die App wurde lokal ad hoc signiert; nach Neubauen oder Verschieben kann macOS eine erneute Freigabe erfordern. In diesem Fall die App beenden, den bisherigen Eintrag unter **Device Control and Data Access** entfernen und die aktuelle App erneut hinzufügen. Die G-Tasten-Einstellungen bleiben erhalten.
@@ -70,5 +80,14 @@ xcrun swiftc -swift-version 5 -module-cache-path /private/tmp/gamesir-z1-swift-c
 ```
 
 Hersteller-Dokumentation zu mobilen Modi: https://gamesir.com/pages/gamesir-x1-z1-z2-fps-dock-firmware-user-guide-for-ios
+
+Zusätzlicher Offline-Test für die G700-Decodierung (ohne Eingabeausgabe):
+
+```sh
+xcrun swiftc -module-cache-path /private/tmp/gamesir-z1-swift-cache -framework Cocoa Keyboard.swift Mouse.swift G700.swift G700Tests.swift -o /private/tmp/gamesir-z1-g700-tests
+/private/tmp/gamesir-z1-g700-tests
+```
+
+Die endgültigen kombinierten Codes müssen noch am Z1 praktisch bestätigt werden.
 
 Die Testaufzeichnungen enthalten ausschließlich die benötigten Tastatur- bzw. Mauspakete; Gerätekennungen und sonstige Diagnosewerte wurden entfernt.

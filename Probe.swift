@@ -11,6 +11,8 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
     var lines: [String] = []
     let keyboard = KeyboardOutput()
     let mouse = MouseOutput()
+    var g700Decoder = G700ButtonDecoder()
+    var g700Enabled = UserDefaults.standard.object(forKey:"gamesir.z1.g700-fkeys.v1") as? Bool ?? true
     var mouseButton: NSButton!
     var mouseBaseline = false
     var logTimer: Timer?
@@ -32,7 +34,7 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "GameSir Z1 — Bluetooth Bridge"
         let content = window.contentView!
-        let instructions = NSTextField(wrappingLabelWithString: "Connect / Retry → Enable Keyboard und/oder Enable Mouse. Vor dem Start alle Tasten loslassen. Disable Keyboard / Disable Mouse stoppt die jeweilige Ausgabe; Disconnect stoppt beides.")
+        let instructions = NSTextField(wrappingLabelWithString: "Connect / Retry → Enable Keyboard und/oder Enable Mouse. Vor dem Start alle Tasten loslassen. G700 F1–F5 benötigt Enable Keyboard. Zusatztasten einzeln drücken. Disconnect stoppt alle Ausgaben.")
         instructions.frame = NSRect(x: 16, y: 536, width: 868, height: 48)
         instructions.autoresizingMask = [.width, .minYMargin]; content.addSubview(instructions)
         let connect = NSButton(title: "Connect / Retry", target: self, action: #selector(start))
@@ -51,8 +53,11 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
             button.tag = i; button.frame = NSRect(x: 16 + i * 215, y: 456, width: 208, height: 30)
             button.autoresizingMask = [.minYMargin]; content.addSubview(button); learnButtons.append(button)
         }
+        let g700 = NSButton(checkboxWithTitle:"G700 F1–F5 (single extra button at a time)",target:self,action:#selector(toggleG700(_:)))
+        g700.state = g700Enabled ? .on : .off
+        g700.frame = NSRect(x:16,y:414,width:650,height:28);g700.autoresizingMask = [.minYMargin];content.addSubview(g700)
         refreshGButtons()
-        let scroll = NSScrollView(frame: NSRect(x: 16, y: 16, width: 868, height: 428))
+        let scroll = NSScrollView(frame: NSRect(x: 16, y: 16, width: 868, height: 388))
         scroll.autoresizingMask = [.width, .height]; scroll.hasVerticalScroller = true
         output = NSTextView(frame: scroll.bounds); output.isEditable = false
         output.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -68,6 +73,11 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
         log("Bereit. Ausgabe startet deaktiviert. Log: \(logURL.path). Keine Firmware- oder Konfigurationsbefehle.")
     }
 
+    @objc func toggleG700(_ sender: NSButton) {
+        stopOutputs();g700Enabled = sender.state == .on
+        UserDefaults.standard.set(g700Enabled,forKey:"gamesir.z1.g700-fkeys.v1")
+        log("G700 F1–F5 \(g700Enabled ? "aktiviert" : "deaktiviert"). Ausgaben erneut einschalten; alle Zusatztasten vorher loslassen.")
+    }
     func refreshGButtons() {
         let labels = ["7", "8", "9", "0"]
         for (i, button) in learnButtons.enumerated() {
@@ -108,7 +118,7 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
     }
 
     @objc func sleeping() { cancelLearning(); stopOutputs(); log("Ruhezustand: Tastenausgabe gestoppt.") }
-    func stopKeyboard() { keyboard.disable(); enableButton.title = "Enable Keyboard"; hasBaseline = false }
+    func stopKeyboard() { g700Decoder.reset();keyboard.disable(); enableButton.title = "Enable Keyboard"; hasBaseline = false }
     func stopMouse() { mouse.disable(); mouseButton.title = "Enable Mouse"; mouseBaseline = false }
     func stopOutputs() { stopMouse(); stopKeyboard() }
     @objc func toggleMouse() {
@@ -130,7 +140,7 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
             log("Freigabe fehlt. In System Settings → Privacy & Security → Device Control and Data Access bzw. Accessibility diese App erlauben, danach erneut Enable Keyboard.")
             _ = CGRequestPostEventAccess(); return
         }
-        hasBaseline = false; enableButton.title = "Disable Keyboard"
+        g700Decoder.reset();hasBaseline = false; enableButton.title = "Disable Keyboard"
         log("Tastenausgabe bereit. Zum Freischalten alle Z1-Tasten loslassen oder eine Taste kurz drücken und loslassen.")
     }
 
@@ -237,15 +247,17 @@ final class Probe: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CB
             cancelLearning(); stopOutputs(); log("Ungültiger Eingabereport: Ausgabe vorsorglich gestoppt."); return
         }
         if learningSlot != nil { learn(report); return }
+        let extraKeys = g700Enabled ? g700Decoder.update(mouseReport.buttons) : []
+        let routedMouse = g700Enabled ? G700ButtonDecoder.mouseOnly(mouseReport) : mouseReport
         if keyboard.enabled {
             if !hasBaseline {
-                if report.keys.isEmpty && report.modifiers == 0 { hasBaseline = true; log("Alle Tasten frei. Tastenausgabe aktiv.") }
-            } else { keyboard.apply(report) }
+                if report.keys.isEmpty && report.modifiers == 0 && (!g700Enabled || mouseReport.buttons & G700ButtonDecoder.mask == 0) { hasBaseline = true; log("Alle Tasten frei. Tastenausgabe aktiv.") }
+            } else { keyboard.apply(report,additionalKeys:extraKeys) }
         }
         if mouse.enabled {
             if !mouseBaseline {
                 if mouseReport.buttons == 0 { mouseBaseline = true; log("Alle Maustasten frei. Mausausgabe aktiv.") }
-            } else { mouse.apply(mouseReport) }
+            } else { mouse.apply(routedMouse) }
         }
     }
 
